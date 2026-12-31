@@ -1,12 +1,36 @@
 # AltGlide for KDE
 
-Hold **Left Alt** or **Right Alt**, touch the top edge of the built-in touchpad, and slide horizontally. The highlighted button follows your finger. Lift your finger while holding Alt to run the action. To cancel, release both Alt keys before lifting. The overlay floats above the bottom panel without taking keyboard focus or intercepting clicks.
+## Install on KDE Plasma
+
+1. [Download the Linux archive](https://github.com/vedantreddy45/AltGlide/releases/latest/download/AltGlide-Linux-KDE.tar.gz) and extract it.
+2. Open the **AltGlide** folder containing `install.sh`. Right-click an empty area and select **Open Terminal Here**.
+3. [Check compatibility](#check-compatibility), then run the installer as your desktop user.
+
+   ```sh
+   bash install.sh
+   ```
+
+4. Enter your password when prompted. The installer sets up the input reader and starts the desktop service.
+5. Open **AltGlide Dashboard** from the KDE application menu if it doesn’t open automatically.
+
+To update, repeat these steps using the new archive. The installer keeps your existing settings.
+
+## Check compatibility
+
+AltGlide requires KDE Plasma, systemd and two specific input devices. Run this check in the terminal before installing.
+
+```sh
+ls -l /dev/input/by-path/pci-0000:00:15.0-platform-i2c_designware.0-event-mouse \
+      /dev/input/by-path/platform-i8042-serio-0-event-kbd
+```
+
+If either path is missing, the packaged reader won’t work on this laptop as configured. You can still try the dashboard with `/usr/bin/python3 -I dashboard.py` if PyQt6 Widgets is installed.
+
+The desktop client uses Python 3 with D-Bus and PyQt6, Qt Quick, Qt Multimedia, Qt SVG, the KDE LayerShell QML module and `gio`.
 
 ## Dashboard
 
-[Download the KDE archive](https://github.com/vedantreddy45/AltGlide/releases/latest/download/AltGlide-Linux-KDE.tar.gz) and extract it. Run `bash install.sh` inside the extracted folder as your desktop user. The installer opens the dashboard at the end of a graphical installation. Open **AltGlide Dashboard** in the KDE application menu to edit it later.
-
-To set up shortcuts before installing, run `/usr/bin/python3 -I dashboard.py` from the extracted directory. The dashboard needs Python 3 and PyQt6 Widgets. It can run without the input service. Touchpad gestures require the service and hardware described below.
+Hold either **Alt** key and slide along the top edge of your touchpad. Lift your finger to open the selected shortcut, or release Alt first to cancel.
 
 The first three slots start empty. The last two are **Play/Pause** and **Mute**. The dashboard uses a lightly translucent background on Wayland and a solid background elsewhere. The example below shows three custom shortcuts alongside the two default media controls.
 
@@ -47,12 +71,20 @@ The dashboard saves to `~/.config/zincwolf/actions.json` and preserves other ges
 
 If you see four buttons when pressing Alt alone, update the installed reader with `bash install.sh`. The older reader uses its original tap bindings.
 
-## Install and maintain
+## Troubleshooting and removal
 
 AltGlide keeps the original `zincwolf` service IDs, socket and settings paths so existing installations keep their bindings.
 
-Run `./install.sh` as your desktop user in this directory. The installer uses sudo for the system socket and restricted sensor service. The KDE client starts at graphical login. The Linux reader still targets specific ELAN touchpad and AT keyboard paths. Check the PAD and KEYBOARD values in `sensor.py` against `/dev/input/by-path/` before installing. The actions require `gio` and Python D-Bus bindings. The overlay uses PyQt6, Qt Quick, Qt Multimedia, Qt SVG and the KDE LayerShell QML module on Wayland. Run `/usr/bin/python3 -I overlay.py --preview` to preview the UI without triggering any action.
+Run `/usr/bin/python3 -I overlay.py --preview` to preview the UI without triggering any action.
 
 The restricted reader uses a kernel filter for the Alt keys and processes touch reports while active. If the kernel cannot filter key events, it polls Alt state every 5 ms. It sends gesture names, button indices, and session checks over a local socket. The KDE client handles actions and display separately from session checks.
 
-Pause with `systemctl --user stop zincwolf-client` and resume with `systemctl --user start zincwolf-client`. For diagnostics use `journalctl --user -u zincwolf-client -n 30` and `sudo journalctl -u 'zincwolf@*' -n 30`. Remove with `./install.sh --remove`. Your personal actions file is preserved.
+| Task | Command |
+| --- | --- |
+| Pause | `systemctl --user stop zincwolf-client` |
+| Resume | `systemctl --user start zincwolf-client` |
+| Check the client | `journalctl --user -u zincwolf-client -n 30` |
+| Check the reader | `sudo journalctl -u 'zincwolf@*' -n 30` |
+| Uninstall from the extracted folder | `bash install.sh --remove` |
+
+Uninstalling preserves your personal actions file.
