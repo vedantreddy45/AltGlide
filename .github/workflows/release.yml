@@ -1,0 +1,173 @@
+name: Release AltGlide
+run-name: AltGlide ${{ inputs.version }} · ${{ inputs.publish && 'publish' || 'build only' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: New version tag, for example v0.4.0
+        type: string
+        required: true
+      publish:
+        description: Publish all three downloads as a public GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+    steps:
+      - name: Validate version and release branch
+        id: validate
+        env:
+          TAG: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}$ ]]; then
+            echo "::error::Use vMAJOR.MINOR.PATCH with up to four digits per number."
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Select main to publish a release."
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify the universal DMG
+        working-directory: macos
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          plutil -replace CFBundleShortVersionString -string "$VERSION" Info.plist
+          plutil -replace CFBundleVersion -string "$VERSION" Info.plist
+          ./build.sh
+          hdiutil verify dist/AltGlide-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: macos/dist/AltGlide-macOS.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test gestures and shortcut storage
+        run: dotnet run --project windows/tests/Tests.csproj
+      - name: Test the Windows dashboard
+        run: dotnet run --project windows/tests/ui/UI.csproj
+      - name: Package the portable x64 apps
+        working-directory: windows
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $project = (Resolve-Path AltGlide.csproj).Path
+          [xml]$xml = Get-Content -Raw $project
+          $xml.Project.PropertyGroup.Version = $env:VERSION
+          $xml.Save($project)
+          ./Publish-Windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: windows/dist/AltGlide-Windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the KDE dashboard and gestures
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-dbus python3-pyqt6
+          bash -n install.sh
+          /usr/bin/python3 -I -c 'from PyQt6.QtWidgets import QApplication'
+          /usr/bin/python3 -m unittest -v
+      - name: Package the KDE installer, services and guide
+        run: |
+          git archive --format=tar.gz --prefix=AltGlide/ --output=AltGlide-Linux-KDE.tar.gz HEAD -- \
+            ':(top,glob)*.py' ':(top,glob)*.qml' 'zincwolf*' actions.json install.sh LICENSE \
+            LINUX.md docs/linux-dashboard.png strip-preview.png chip-preview.png
+          mkdir unpacked
+          tar -xzf AltGlide-Linux-KDE.tar.gz -C unpacked
+          test -x unpacked/AltGlide/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: AltGlide-Linux-KDE.tar.gz
+          if-no-files-found: error
+
+  verify:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - name: Check all three packages and calculate checksums
+        run: |
+          test -s AltGlide-macOS.dmg
+          unzip -tq AltGlide-Windows-x64.zip
+          unzip -Z1 AltGlide-Windows-x64.zip | grep -Fx Dashboard.exe
+          unzip -Z1 AltGlide-Windows-x64.zip | grep -Fx AltGlide.exe
+          tar -tzf AltGlide-Linux-KDE.tar.gz | grep -Fx AltGlide/dashboard.py
+          sha256sum AltGlide-macOS.dmg AltGlide-Windows-x64.zip AltGlide-Linux-KDE.tar.gz > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish a new tag and release at the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+        run: |
+          sha256sum --check SHA256SUMS
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$existing"; then
+            echo "::error::This tag already exists. Choose a new version."
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AltGlide $TAG" --generate-notes \
+            AltGlide-macOS.dmg AltGlide-Windows-x64.zip AltGlide-Linux-KDE.tar.gz SHA256SUMS
